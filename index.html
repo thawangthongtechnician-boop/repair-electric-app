@@ -4,6 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>ระบบแจ้งซ่อมไฟฟ้าสาธารณะ เทศบาลตำบลท่าวังทอง</title>
+<!-- ===== ติดตั้งเป็นแอพ (PWA) ===== -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0B1730">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="แจ้งซ่อมไฟฟ้า">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<script>
+/* เก็บเหตุการณ์ "ติดตั้งแอพ" ของเบราว์เซอร์ไว้ เพื่อให้ปุ่ม "ติดตั้งแอพลงเครื่อง" ในหน้าแรกเรียกใช้ได้ */
+window.__installPrompt = null;
+window.addEventListener('beforeinstallprompt', function(e){ e.preventDefault(); window.__installPrompt = e; if(window.__refreshInstallBtn) window.__refreshInstallBtn(); });
+window.addEventListener('appinstalled', function(){ window.__installPrompt = null; if(window.__refreshInstallBtn) window.__refreshInstallBtn(); });
+</script>
 <style>
   html,body{margin:0;background:#0B1730;color:#fff;font-family:system-ui,sans-serif}
   #boot{padding:56px 24px;text-align:center;line-height:1.7;font-size:15px}
@@ -17,7 +32,7 @@
    ได้จาก Apps Script > Deploy > Manage deployments > Web app URL
    ============================================================ */
 var APP_CONFIG = {
-  API_URL: 'https://script.google.com/macros/s/AKfycbzfCpOXPywMlMNprYXKJwSCdYm2q41tO8zmy92NnyQM9pnNXHXJk0UvufOa1h6IMDe9uw/exec'
+  API_URL: 'วางลิงก์ Web App ของ Apps Script ตรงนี้ (ลงท้ายด้วย /exec)'
 };
 </script>
 </head>
@@ -4670,8 +4685,41 @@ var APP_CONFIG = {
     next();
   }
 
+  // ปุ่ม "ติดตั้งแอพลงเครื่อง" (แสดงที่ท้ายหน้าแรก)
+  function setupInstallButton(){
+    var footer = document.querySelector('.footer');
+    if(!footer) return;
+    var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    if(standalone) return;                                   // เปิดจากแอพที่ติดตั้งแล้ว ไม่ต้องแสดงปุ่ม
+    var ua = navigator.userAgent || '';
+    var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var wrap = document.createElement('div');
+    wrap.style.cssText = 'text-align:center; margin:16px 0 0;';
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.id = 'installBtn'; btn.textContent = 'ติดตั้งแอพลงเครื่อง';
+    btn.style.cssText = 'display:none; padding:10px 22px; border-radius:22px; border:1.5px solid #E7B33E99; background:transparent; color:#F4CE72; font:600 14px Kanit, Sarabun, sans-serif; cursor:pointer;';
+    var tip = document.createElement('div');
+    tip.style.cssText = 'display:none; margin:12px auto 0; max-width:300px; padding:10px 14px; border-radius:12px; background:#FFFFFF14; color:#DCE3F5; font-size:13px; line-height:1.6; text-align:left;';
+    tip.innerHTML = 'บน iPhone/iPad ให้เปิดหน้านี้ด้วย <b>Safari</b> แล้วแตะปุ่ม <b>แชร์</b> (ไอคอนสี่เหลี่ยมมีลูกศรชี้ขึ้น) จากนั้นเลือก <b>“เพิ่มลงในหน้าจอโฮม”</b>';
+    wrap.appendChild(btn); wrap.appendChild(tip);
+    var dot = footer.querySelector('.admin-dot');
+    if(dot) footer.insertBefore(wrap, dot); else footer.appendChild(wrap);
+    window.__refreshInstallBtn = function(){ btn.style.display = (window.__installPrompt || isIOS) ? 'inline-block' : 'none'; if(window.__installPrompt) tip.style.display = 'none'; };
+    btn.addEventListener('click', function(){
+      var ev = window.__installPrompt;
+      if(ev){
+        ev.prompt();
+        if(ev.userChoice && ev.userChoice.then) ev.userChoice.then(function(){ window.__installPrompt = null; window.__refreshInstallBtn(); });
+      } else if(isIOS){
+        tip.style.display = (tip.style.display === 'none') ? 'block' : 'none';
+      }
+    });
+    window.__refreshInstallBtn();
+  }
+
   function compose(){
     if(composed) return; composed = true;
+    if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
     var boot = document.getElementById('boot');
     var url = String(APP_CONFIG.API_URL || '').trim();
     if(!/^https:\/\/script\.google\.com\/macros\/s\/[^\/]+\/exec/.test(url)){
@@ -4695,6 +4743,7 @@ var APP_CONFIG = {
       // เลียนแบบเหตุการณ์โหลดหน้า เพื่อให้โค้ดที่รอ DOMContentLoaded ทำงานตามปกติ
       document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
       window.dispatchEvent(new Event('load'));
+      if(page === 'home') setupInstallButton();
     });
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', compose); else compose();

@@ -1,0 +1,23 @@
+{
+  "id": "./",
+  "name": "ระบบแจ้งซ่อมไฟฟ้าสาธารณะ เทศบาลตำบลท่าวังทอง",
+  "short_name": "แจ้งซ่อมไฟฟ้า",
+  "description": "แจ้งซ่อมไฟฟ้าสาธารณะ ติดตามสถานะ และดูแผนที่ไฟฟ้า เทศบาลตำบลท่าวังทอง",
+  "lang": "th",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B1730",
+  "theme_color": "#0B1730",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "แจ้งเหตุไฟฟ้าขัดข้อง", "url": "./?page=report", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "แจ้งเหตุฉุกเฉิน", "url": "./?page=report&emergency=1", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "ติดตามสถานะ", "url": "./?page=track", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "แผนที่ไฟฟ้า", "url": "./?page=map", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+  ]
+}
