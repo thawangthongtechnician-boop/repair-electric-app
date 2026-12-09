@@ -32,7 +32,7 @@ window.addEventListener('appinstalled', function(){ window.__installPrompt = nul
    ได้จาก Apps Script > Deploy > Manage deployments > Web app URL
    ============================================================ */
 var APP_CONFIG = {
-  API_URL: 'https://script.google.com/macros/s/AKfycbzfCpOXPywMlMNprYXKJwSCdYm2q41tO8zmy92NnyQM9pnNXHXJk0UvufOa1h6IMDe9uw/exec'
+  API_URL: 'วางลิงก์ Web App ของ Apps Script ตรงนี้ (ลงท้ายด้วย /exec)'
 };
 </script>
 </head>
@@ -2802,7 +2802,29 @@ var APP_CONFIG = {
       background:linear-gradient(135deg,#E85D5D,#B22323); color:#fff; margin-bottom:14px;
       border-radius:12px; padding:12px 16px; font-family:'Kanit',sans-serif; font-weight:600; font-size:13.5px;
     }
-  </style></template>
+  </style>
+
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <style>
+    .view-toggle{ display:flex; gap:8px; margin:0 0 12px; }
+    .view-toggle button{ padding:9px 18px; border-radius:10px; border:1.5px solid var(--line); background:#fff; color:var(--muted);
+      font-family:'Kanit',sans-serif; font-weight:600; font-size:13.5px; cursor:pointer; }
+    .view-toggle button.active{ background:var(--navy-mid); border-color:var(--navy-mid); color:#fff; }
+    #reportsMapWrap{ display:none; position:relative; background:#fff; border-radius:12px; overflow:hidden; box-shadow:0 4px 14px -10px #0004; margin-bottom:20px; }
+    #repMap{ position:relative; z-index:0; width:100%; height:68vh; min-height:440px; }
+    .map-fab-col{ position:absolute; right:12px; bottom:34px; z-index:1000; display:flex; flex-direction:column; gap:8px; }
+    .map-fab{ width:44px; height:44px; border-radius:50%; border:none; background:#fff; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer; }
+    .map-fab.on{ background:#E7B33E; }
+    .map-fab.off{ opacity:.45; }
+    #repLegend{ position:absolute; left:12px; bottom:34px; z-index:1000; background:#fff; border-radius:12px; padding:10px 14px;
+      box-shadow:0 8px 20px -8px #0008; font-size:12px; display:flex; flex-direction:column; gap:5px; max-width:240px; }
+    .lg-row{ display:flex; align-items:center; gap:8px; }
+    .lg-dot{ width:10px; height:10px; border-radius:50%; flex:none; }
+    .lg-dot.lamp{ background:#D99A1E; border:1.5px solid #fff; box-shadow:0 0 0 1px #D99A1E; }
+    .map-note{ padding:8px 14px; font-size:12px; line-height:1.6; color:var(--muted); background:#F7F8FC; border-top:1px solid var(--line); }
+    @media print{ .view-toggle{ display:none !important; } }
+  </style>
+</template>
 <template id="b-admin-dashboard">  <div class="app">
     <div class="topheader">
       <div class="topheader-left">
@@ -2873,7 +2895,24 @@ var APP_CONFIG = {
         </div>
       </div>
 
-      <div class="table-wrap">
+      <div class="view-toggle no-print">
+        <button type="button" id="viewTableBtn" class="active" onclick="setReportsView('table')">📋 ตาราง</button>
+        <button type="button" id="viewMapBtn" onclick="setReportsView('map')">🗺 แผนที่</button>
+      </div>
+
+      <div id="reportsMapWrap">
+        <div id="repMap"></div>
+        <div id="repLegend"></div>
+        <div class="map-fab-col no-print">
+          <button type="button" class="map-fab" id="btnFit" title="ดูทุกจุดที่แสดง" onclick="fitReports()">🎯</button>
+          <button type="button" class="map-fab" id="btnSat" title="ภาพถ่ายดาวเทียม" onclick="toggleRepSat()">🛰️</button>
+          <button type="button" class="map-fab" id="btnLamps" title="แสดง/ซ่อนโคมไฟ" onclick="toggleRepLamps()">💡</button>
+          <button type="button" class="map-fab" id="btnLocate" title="ตำแหน่งของฉัน" onclick="locateAdmin()">📍</button>
+        </div>
+        <div class="map-note">แผนที่แสดงเฉพาะรายการที่ตรงกับตัวกรองด้านบน • ชื่อถนน/ซอยมาจากข้อมูล OpenStreetMap ซูมเข้าตั้งแต่ระดับ 17 ขึ้นไปจะเห็นชื่อซอย (ถ้าซอยใดยังไม่มีชื่อ เพิ่มได้ที่ openstreetmap.org ภายในไม่กี่วันชื่อจะขึ้นที่นี่) • ปุ่ม 🛰️ สลับเป็นภาพถ่ายดาวเทียมพร้อมชื่อถนน</div>
+      </div>
+
+      <div class="table-wrap" id="reportsTableWrap">
         <table>
           <thead>
             <tr>
@@ -2994,7 +3033,8 @@ var APP_CONFIG = {
     </div>
   </div>
 </template>
-<template id="s-admin-dashboard">  <script>
+<template id="s-admin-dashboard">  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script>
     let TOKEN='', USERNAME='', ROLE='', IS_ADMIN=false;
     let allReports = [];
     let villagesCache = [];
@@ -3024,6 +3064,7 @@ var APP_CONFIG = {
       if(tab==='users') loadUsers();
       if(tab==='data'){ loadVillagesAdmin(); loadLamps(); }
       if(tab==='deleted') loadDeletedLog();
+      if(tab==='reports' && mapViewOn && repMap) setTimeout(function(){ repMap.invalidateSize(); }, 60);
     }
 
     // ---------- REPORTS ----------
@@ -3100,6 +3141,8 @@ var APP_CONFIG = {
         return true;
       });
       renderReportsTable(filtered);
+      lastFiltered = filtered;
+      if(mapViewOn) renderReportsMap(filtered, true);
     }
 
     function clearFilters(){
@@ -3327,6 +3370,143 @@ var APP_CONFIG = {
     }
 
     function closeModal2(id){ document.getElementById(id).classList.remove('show'); }
+
+    // ---------- MAP VIEW: เหตุการณ์ทั้งหมดบนแผนที่ (มีภาพถ่ายดาวเทียม / โคมไฟ / ตำแหน่งของฉัน) ----------
+    let mapViewOn = false, repMap = null, repLayer = null, lampMapLayer = null;
+    let streetTiles = null, satTiles = null, satLabelTiles = [];
+    let onSat = false, lampsOn = true, lampsLoaded = false, lastFiltered = [];
+    let userMarkerM = null, userCircleM = null;
+    const REP_COLORS = { 'รับแจ้งแล้ว':'#95690C', 'กำลังซ่อม':'#128077', 'รออะไหล่/ติดปัญหา':'#7A3FC2', 'ซ่อมเสร็จ':'#1F9E6E' };
+    const REP_CENTER = [19.1700, 99.9080];
+    function repColor(s){ return REP_COLORS[s] || '#95690C'; }
+
+    function setReportsView(mode){
+      mapViewOn = (mode === 'map');
+      document.getElementById('viewTableBtn').classList.toggle('active', !mapViewOn);
+      document.getElementById('viewMapBtn').classList.toggle('active', mapViewOn);
+      document.getElementById('reportsTableWrap').style.display = mapViewOn ? 'none' : '';
+      document.getElementById('reportsMapWrap').style.display = mapViewOn ? 'block' : 'none';
+      if(mapViewOn){
+        if(typeof L === 'undefined'){ showToast('โหลดไลบรารีแผนที่ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า', 'error'); return; }
+        initReportsMap();
+        setTimeout(function(){ repMap.invalidateSize(); renderReportsMap(lastFiltered, true); }, 60);
+      }
+    }
+
+    function initReportsMap(){
+      if(repMap) return;
+      repMap = L.map('repMap', { preferCanvas: true }).setView(REP_CENTER, 14);
+      streetTiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(repMap);
+      satTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, attribution: 'Tiles &copy; Esri' });
+      satLabelTiles = [
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 5 }),
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 6 })
+      ];
+      repLayer = L.layerGroup().addTo(repMap);
+      lampMapLayer = L.layerGroup();
+      if(lampsOn){ lampMapLayer.addTo(repMap); loadMapLamps(); }
+      document.getElementById('btnLamps').classList.toggle('off', !lampsOn);
+    }
+
+    function repPopupHtml(r){
+      const photo = r.photoUrl ? ' · <a href="#" onclick="viewPhoto(\'' + escapeHtml(r.photoUrl) + '\'); return false;">ดูรูป</a>' : '';
+      return '<div style="font-family:Sarabun,sans-serif; font-size:13px; line-height:1.55; min-width:200px;">' +
+        '<b>' + (r.isEmergency ? '🚨 ' : '') + escapeHtml(r.reportId) + '</b><br>' +
+        '<span class="badge ' + statusBadgeClass(r.status) + '">' + escapeHtml(r.status) + '</span><br>' +
+        escapeHtml(r.problemType) + (r.village ? ' · ' + escapeHtml(r.village) : '') + '<br>' +
+        (r.locationNote ? '📍 ' + escapeHtml(r.locationNote) + '<br>' : '') +
+        '👤 ' + escapeHtml(r.name) + (r.phone ? ' · ' + escapeHtml(r.phone) : '') + '<br>' +
+        '🕒 ' + formatDateThai(r.timestamp) + '<br>' +
+        (r.technician ? '🔧 ช่าง: ' + escapeHtml(r.technician) + '<br>' : '') +
+        (r.issueNote ? '⚠ ' + escapeHtml(r.issueNote) + '<br>' : '') +
+        '<a href="https://www.google.com/maps?q=' + r.lat + ',' + r.lng + '" target="_blank" rel="noopener">เปิดใน Google Maps</a>' + photo +
+        '</div>';
+    }
+
+    function renderReportsMap(list, fit){
+      if(!repMap) return;
+      repLayer.clearLayers();
+      const pts = [], counts = {};
+      (list || []).forEach(function(r){
+        const lat = parseFloat(r.lat), lng = parseFloat(r.lng);
+        if(!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
+        const c = repColor(r.status), em = !!r.isEmergency, size = em ? 22 : 18;
+        const icon = L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+          html: '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:50%;background:' + c + ';border:3px solid ' + (em ? '#D64545' : '#fff') +
+                ';box-shadow:0 2px 6px #0007' + (em ? ',0 0 0 4px #D6454555' : '') + ';"></div>' });
+        L.marker([lat, lng], { icon: icon, zIndexOffset: em ? 1000 : 0 }).bindPopup(repPopupHtml(r), { maxWidth: 280 }).addTo(repLayer);
+        pts.push([lat, lng]);
+        counts[r.status] = (counts[r.status] || 0) + 1;
+      });
+      updateRepLegend(counts, pts.length, (list || []).length);
+      if(fit){
+        if(pts.length) repMap.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 17 });
+        else repMap.setView(REP_CENTER, 14);
+      }
+    }
+
+    function updateRepLegend(counts, shown, total){
+      const names = ['รับแจ้งแล้ว', 'กำลังซ่อม', 'รออะไหล่/ติดปัญหา', 'ซ่อมเสร็จ'];
+      document.getElementById('repLegend').innerHTML =
+        '<div style="font-weight:600; margin-bottom:2px;">แสดง ' + shown + ' จุด' + (total > shown ? ' <span style="font-weight:400; color:#B23434;">(อีก ' + (total - shown) + ' รายการไม่มีพิกัด)</span>' : '') + '</div>' +
+        names.map(function(s){ return '<div class="lg-row"><span class="lg-dot" style="background:' + repColor(s) + ';"></span>' + s + ' (' + (counts[s] || 0) + ')</div>'; }).join('') +
+        '<div class="lg-row"><span class="lg-dot" style="background:#fff; border:3px solid #D64545; box-sizing:border-box;"></span>ขอบแดง = ฉุกเฉิน</div>' +
+        '<div class="lg-row"><span class="lg-dot lamp"></span>โคมไฟสาธารณะ</div>';
+    }
+
+    function fitReports(){ if(repMap) renderReportsMap(lastFiltered, true); }
+
+    function toggleRepSat(){
+      if(!repMap) return;
+      onSat = !onSat;
+      if(onSat){
+        repMap.removeLayer(streetTiles); satTiles.addTo(repMap);
+        satLabelTiles.forEach(function(l){ l.addTo(repMap); });
+      } else {
+        satLabelTiles.forEach(function(l){ repMap.removeLayer(l); });
+        repMap.removeLayer(satTiles); streetTiles.addTo(repMap);
+      }
+      document.getElementById('btnSat').classList.toggle('on', onSat);
+    }
+
+    function loadMapLamps(){
+      if(lampsLoaded) return;
+      lampsLoaded = true;
+      google.script.run.withSuccessHandler(function(list){
+        (list || []).forEach(function(l){
+          const lat = parseFloat(l.Lat), lng = parseFloat(l.Lng);
+          if(!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
+          L.circleMarker([lat, lng], { radius: 5, color: '#fff', weight: 1.5, fillColor: '#D99A1E', fillOpacity: 0.95 })
+            .bindPopup('<b>' + escapeHtml(l.LampID) + '</b><br>' + escapeHtml(l.Zone || '') + (l.Note ? '<br>' + escapeHtml(l.Note) : ''))
+            .addTo(lampMapLayer);
+        });
+      }).withFailureHandler(function(err){
+        lampsLoaded = false;
+        showToast('โหลดโคมไฟไม่สำเร็จ: ' + err.message, 'error');
+      }).getLamps();
+    }
+
+    function toggleRepLamps(){
+      if(!repMap) return;
+      lampsOn = !lampsOn;
+      if(lampsOn){ lampMapLayer.addTo(repMap); loadMapLamps(); } else { repMap.removeLayer(lampMapLayer); }
+      document.getElementById('btnLamps').classList.toggle('off', !lampsOn);
+    }
+
+    function locateAdmin(){
+      if(!repMap) return;
+      if(!navigator.geolocation){ showToast('อุปกรณ์นี้ไม่รองรับการระบุตำแหน่ง', 'error'); return; }
+      navigator.geolocation.getCurrentPosition(function(pos){
+        const ll = [pos.coords.latitude, pos.coords.longitude];
+        if(userMarkerM) repMap.removeLayer(userMarkerM);
+        if(userCircleM) repMap.removeLayer(userCircleM);
+        userCircleM = L.circle(ll, { radius: pos.coords.accuracy, color: '#2B7DE9', weight: 1, fillColor: '#2B7DE9', fillOpacity: 0.12 }).addTo(repMap);
+        userMarkerM = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#2B7DE9', fillOpacity: 1 }).bindPopup('📍 ตำแหน่งของคุณ (โดยประมาณ)').addTo(repMap);
+        repMap.setView(ll, 16);
+      }, function(){
+        showToast('ไม่สามารถระบุตำแหน่งของคุณได้ กรุณาอนุญาตสิทธิ์เข้าถึงตำแหน่ง', 'error');
+      }, { enableHighAccuracy: true, timeout: 10000 });
+    }
 
     boot();
   </script></template>
