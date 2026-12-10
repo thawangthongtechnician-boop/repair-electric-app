@@ -32,7 +32,7 @@ window.addEventListener('appinstalled', function(){ window.__installPrompt = nul
    ได้จาก Apps Script > Deploy > Manage deployments > Web app URL
    ============================================================ */
 var APP_CONFIG = {
-  API_URL: 'https://script.google.com/macros/s/AKfycbzfCpOXPywMlMNprYXKJwSCdYm2q41tO8zmy92NnyQM9pnNXHXJk0UvufOa1h6IMDe9uw/exec'
+  API_URL: 'วางลิงก์ Web App ของ Apps Script ตรงนี้ (ลงท้ายด้วย /exec)'
 };
 </script>
 </head>
@@ -64,8 +64,19 @@ var APP_CONFIG = {
       .catch(function(err){
         if(timer) clearTimeout(timer);
         var e = (err && err.name === 'TypeError') ? new Error(netMsg()) : (err && err.name === 'AbortError') ? new Error('หมดเวลารอการตอบกลับ กรุณาลองใหม่') : err;
+        handleSessionError(e);
         if(fail) fail(e); else if(window.console) console.error(fn, e);
       });
+  }
+  // เซสชันหมดอายุ/บัญชีถูกระงับ: ล้างข้อมูลล็อกอินแล้วพากลับหน้าล็อกอินของหน้านั้นอัตโนมัติ
+  var AUTH_PAGES = { 'tech-dashboard':'tech-login', 'lamp-detail':'tech-login', 'admin-dashboard':'admin-login', 'monthly-report':'admin-login', 'admin-lamp-manager':'admin-login' };
+  function handleSessionError(e){
+    var m = (e && e.message) ? String(e.message) : '';
+    if(m.indexOf('เซสชันหมดอายุ') < 0 && m.indexOf('เซสชันไม่ถูกต้อง') < 0 && m.indexOf('กรุณาเข้าสู่ระบบก่อนทำรายการ') < 0 && m.indexOf('บัญชีนี้ถูกระงับ') < 0) return;
+    var target = AUTH_PAGES[new URLSearchParams(location.search).get('page') || ''];
+    if(!target) return;
+    window.AuthStore.clear();
+    setTimeout(function(){ location.href = '?page=' + target; }, 1500);
   }
   function runner(ok, fail){
     return new Proxy({}, { get: function(_, name){
@@ -76,6 +87,21 @@ var APP_CONFIG = {
     }});
   }
   window.google = { script: { run: runner(null, null) } };
+
+  /* ===== ที่เก็บข้อมูลล็อกอิน: จำไว้ในเครื่อง 10 วัน (ใช้ localStorage; ถ้าใช้ไม่ได้จะถอยไปใช้ sessionStorage) ===== */
+  var AUTH_DAYS = 10;
+  var store;
+  try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); store = localStorage; } catch(e){ store = window.sessionStorage; }
+  function expireIfNeeded(){
+    var exp = parseInt(store.getItem('twt_exp') || '0', 10);
+    if(store.getItem('twt_token') && exp && Date.now() > exp) window.AuthStore.clear();
+  }
+  window.AuthStore = {
+    getItem: function(k){ try{ expireIfNeeded(); return store.getItem(k); }catch(e){ return null; } },
+    setItem: function(k, v){ try{ if(k === 'twt_token') store.setItem('twt_exp', String(Date.now() + AUTH_DAYS * 86400000)); store.setItem(k, v); }catch(e){} },
+    removeItem: function(k){ try{ store.removeItem(k); }catch(e){} },
+    clear: function(){ try{ var del = []; for(var i = 0; i < store.length; i++){ var k = store.key(i); if(k && k.indexOf('twt_') === 0) del.push(k); } del.forEach(function(k){ store.removeItem(k); }); }catch(e){} }
+  };
 })();
 </script></template>
 <template id="t-styles"><style>
@@ -272,7 +298,7 @@ var APP_CONFIG = {
   }
   .badge-pending{ background:#FFF3D6; color:#95690C; }
   .badge-queue{ background:#E6F0FF; color:#1E5FC7; }
-  .badge-progress{ background:#E7FBF9; color:#128077; }
+  .badge-progress{ background:#FFF0DC; color:#B85C00; }
   .badge-done{ background:#E4F8EC; color:#1F9E6E; }
   .badge-rejected{ background:#FBE7E7; color:#B23434; }
   .badge-waiting{ background:#F3E8FF; color:#7A3FC2; }
@@ -419,7 +445,98 @@ var APP_CONFIG = {
     a.click();
     a.remove();
   }
-</script></template>
+</script>
+
+<script>
+/* ===== สีสถานะ (ใช้ร่วมกันทุกหน้าแผนที่) ===== */
+var STATUS_COLORS = { 'รับแจ้งแล้ว':'#1E5FC7', 'กำลังซ่อม':'#F57C00', 'รออะไหล่/ติดปัญหา':'#7A3FC2', 'ซ่อมเสร็จ':'#1F9E6E' };
+var LAMP_FILL = '#FFD54F', LAMP_BORDER = '#B8860B', USER_COLOR = '#0B1730';
+function statusColor(s){ return STATUS_COLORS[s] || '#1E5FC7'; }
+
+/* ===== ชั้นแผนที่: แผนที่ถนน (Google / OpenStreetMap) และภาพถ่ายดาวเทียม (Google / Esri) =====
+   หมายเหตุ: ชั้น "Google" ใช้ไทล์สาธารณะของ Google โดยตรง (ไม่ใช่ Google Maps API ทางการ)
+   ซึ่งมีชื่อซอยครบกว่า OpenStreetMap ในหลายพื้นที่ แต่ไม่อยู่ในเงื่อนไขการใช้งานทางการของ Google
+   ถ้าโหลดไม่ได้ ระบบจะสลับไปใช้ OpenStreetMap / Esri ให้เอง */
+var BASE_PREF_KEY = 'map_pref_v1';
+function createMapBase(map, hooks){
+  hooks = hooks || {};
+  var pref = { street: 'google', sat: 'google' };
+  try{
+    var saved = JSON.parse(localStorage.getItem(BASE_PREF_KEY) || '{}');
+    if(saved.street === 'osm' || saved.street === 'google') pref.street = saved.street;
+    if(saved.sat === 'esri' || saved.sat === 'google') pref.sat = saved.sat;
+  }catch(e){}
+  var mode = 'street', active = [], menuEl = null;
+  function savePref(){ try{ localStorage.setItem(BASE_PREF_KEY, JSON.stringify(pref)); }catch(e){} }
+  function gTiles(lyrs){
+    return L.tileLayer('https://mt{s}.google.com/vt/lyrs=' + lyrs + '&hl=th&x={x}&y={y}&z={z}', { subdomains: ['0','1','2','3'], maxZoom: 20, attribution: 'Map data &copy; Google' });
+  }
+  function build(kind, key){
+    if(kind === 'street'){
+      if(key === 'google') return [gTiles('m')];
+      return [L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap' })];
+    }
+    if(key === 'google') return [gTiles('y')];
+    return [
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, attribution: 'Tiles &copy; Esri' }),
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 5 }),
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 6 })
+    ];
+  }
+  // ถ้าไทล์ Google โหลดไม่ได้เลย (เช่นถูกบล็อก) ให้สลับไปแหล่งสำรองอัตโนมัติ
+  function guard(layer, kind){
+    var ok = 0, bad = 0, switched = false;
+    layer.on('tileload', function(){ ok++; });
+    layer.on('tileerror', function(){
+      bad++;
+      if(!switched && ok === 0 && bad >= 6){
+        switched = true;
+        pref[kind] = (kind === 'street') ? 'osm' : 'esri';
+        if(hooks.onFallback) hooks.onFallback(kind, pref[kind]);
+        apply(); syncMenu();
+      }
+    });
+  }
+  function apply(){
+    active.forEach(function(l){ map.removeLayer(l); });
+    var key = pref[mode];
+    active = build(mode, key);
+    active.forEach(function(l){ l.addTo(map); });
+    if(key === 'google') guard(active[0], mode);
+  }
+  function syncMenu(){
+    if(!menuEl) return;
+    var r1 = menuEl.querySelector('input[name="bm-street"][value="' + pref.street + '"]');
+    var r2 = menuEl.querySelector('input[name="bm-sat"][value="' + pref.sat + '"]');
+    if(r1) r1.checked = true; if(r2) r2.checked = true;
+  }
+  var api = {
+    isSat: function(){ return mode === 'sat'; },
+    toggleSat: function(){ mode = (mode === 'sat') ? 'street' : 'sat'; apply(); return mode === 'sat'; },
+    setSource: function(kind, key){ pref[kind] = key; savePref(); if(kind === mode) apply(); },
+    mountMenu: function(el){
+      menuEl = el;
+      el.innerHTML =
+        '<div style="font-weight:600; margin-bottom:6px;">ชั้นแผนที่</div>' +
+        '<div style="font-size:12px; color:#5B6A8C; margin:4px 0 2px;">แผนที่ถนน</div>' +
+        '<label style="display:block; padding:3px 0; cursor:pointer;"><input type="radio" name="bm-street" value="google"> Google (ชื่อซอยครบกว่า)</label>' +
+        '<label style="display:block; padding:3px 0; cursor:pointer;"><input type="radio" name="bm-street" value="osm"> OpenStreetMap</label>' +
+        '<div style="font-size:12px; color:#5B6A8C; margin:8px 0 2px;">ภาพถ่ายดาวเทียม (ปุ่ม 🛰️)</div>' +
+        '<label style="display:block; padding:3px 0; cursor:pointer;"><input type="radio" name="bm-sat" value="google"> Google (มีชื่อถนน)</label>' +
+        '<label style="display:block; padding:3px 0; cursor:pointer;"><input type="radio" name="bm-sat" value="esri"> Esri</label>';
+      el.addEventListener('change', function(ev){
+        var t = ev.target;
+        if(t && t.name === 'bm-street') api.setSource('street', t.value);
+        if(t && t.name === 'bm-sat') api.setSource('sat', t.value);
+      });
+      syncMenu();
+    }
+  };
+  apply();
+  return api;
+}
+</script>
+</template>
 <template id="t-chat"><style>
   .chat-backdrop{
     position:fixed; inset:0; background:#0B1730CC; z-index:950; display:none;
@@ -822,9 +939,7 @@ var APP_CONFIG = {
 
     function initMap(lat, lng){
       map = L.map('map').setView([lat, lng], 15);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, attribution: '&copy; OpenStreetMap'
-      }).addTo(map);
+      createMapBase(map);   // แผนที่ถนน (Google / OpenStreetMap) — มีชื่อซอยครบกว่า
       marker = L.marker([lat, lng], {draggable:true}).addTo(map);
       marker.on('dragend', () => updateLocStatus());
       map.on('click', (e) => {
@@ -1134,7 +1249,7 @@ var APP_CONFIG = {
     }
     .legend-item{ display:flex; align-items:center; gap:8px; }
     .dot{ width:10px; height:10px; border-radius:50%; flex:none; }
-    .map-wrap{ position:relative; flex:1; }
+    .map-wrap{ position:relative; flex:1; display:flex; flex-direction:column; min-height:0; }
   </style></template>
 <template id="b-map">  <div class="app">
     <div class="topbar light" style="background:#0B1730;">
@@ -1146,14 +1261,26 @@ var APP_CONFIG = {
     </div>
     <div class="map-wrap">
       <div id="map"></div>
-      <button type="button" id="locateBtn" style="position:absolute; right:14px; bottom:14px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer;">📍</button>
-      <button type="button" id="toggleLampsBtn" style="position:absolute; right:14px; bottom:66px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer;">💡</button>
-      <button type="button" id="toggleSatelliteBtn" style="position:absolute; right:14px; bottom:118px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer;">🛰️</button>
+      <div id="doneFilterBox" style="position:absolute; right:10px; top:10px; z-index:600; background:#fff; border-radius:12px; padding:8px 10px; box-shadow:0 8px 20px -8px #0008; font-size:12.5px; display:flex; gap:6px; align-items:center; flex-wrap:wrap; max-width:calc(100% - 20px);">
+        <label for="doneFilter" style="font-weight:600;">จุดซ่อมเสร็จ:</label>
+        <select id="doneFilter" style="border:1.5px solid #E7EAF3; border-radius:8px; padding:5px 8px; font-size:12.5px; max-width:190px;">
+          <option value="recent">ล่าสุด 14 วัน</option>
+          <option value="all">ทั้งหมด</option>
+          <option value="none">ไม่แสดง</option>
+        </select>
+        <span id="doneCount" style="color:#5B6A8C;"></span>
+      </div>
+      <div id="baseMenu" style="display:none; position:absolute; right:68px; bottom:118px; z-index:600; background:#fff; border-radius:12px; padding:12px 14px; box-shadow:0 8px 20px -8px #0008; font-size:13px; max-width:240px;"></div>
+      <button type="button" id="locateBtn" style="position:absolute; right:14px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer; bottom:14px;">📍</button>
+      <button type="button" id="toggleLampsBtn" style="position:absolute; right:14px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer; bottom:66px;">💡</button>
+      <button type="button" id="toggleSatelliteBtn" style="position:absolute; right:14px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer; bottom:118px;">🛰️</button>
+      <button type="button" id="baseMenuBtn" title="เลือกชั้นแผนที่" style="position:absolute; right:14px; z-index:500; background:#fff; border:none; border-radius:50%; width:44px; height:44px; box-shadow:0 8px 20px -8px #0008; font-size:19px; cursor:pointer; bottom:170px;">🗺️</button>
       <div class="legend">
-        <div class="legend-item"><span class="dot" style="background:#2B7DE9;"></span> ตำแหน่งของคุณ</div>
-        <div class="legend-item"><span class="dot" style="background:#D99A1E;"></span> โคมไฟปกติ</div>
-        <div class="legend-item"><span class="dot" style="background:#95690C;"></span> รอดำเนินการ</div>
-        <div class="legend-item"><span class="dot" style="background:#128077;"></span> กำลังซ่อม</div>
+        <div class="legend-item"><span class="dot" style="background:#0B1730;"></span> ตำแหน่งของคุณ</div>
+        <div class="legend-item"><span class="dot" style="background:#FFD54F; border:1.5px solid #B8860B; box-sizing:border-box; width:9px; height:9px;"></span> โคมไฟปกติ</div>
+        <div class="legend-item"><span class="dot" style="background:#1E5FC7;"></span> รอดำเนินการ</div>
+        <div class="legend-item"><span class="dot" style="background:#F57C00;"></span> กำลังซ่อม</div>
+        <div class="legend-item"><span class="dot" style="background:#7A3FC2;"></span> รออะไหล่/ติดปัญหา</div>
         <div class="legend-item"><span class="dot" style="background:#1F9E6E;"></span> ซ่อมเสร็จ</div>
       </div>
     </div>
@@ -1161,12 +1288,7 @@ var APP_CONFIG = {
 </template>
 <template id="s-map">  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script>
-    // height:100vh is unreliable on mobile browsers (doesn't account for the
-    // address bar showing/hiding, and can resolve close to 0 inside the
-    // sandboxed iframe Apps Script serves content in) — that collapses the
-    // map container to nothing before Leaflet ever gets a chance to render,
-    // which is exactly the "blank blue screen" symptom. Sizing with the real
-    // window.innerHeight in JS sidesteps that entirely.
+    // ใช้ window.innerHeight จริงกำหนดความสูงหน้า (height:100vh ไม่เสถียรบนมือถือ — แถบที่อยู่เว็บโผล่/หาย)
     function sizeMapPage(){
       var appEl = document.querySelector('.app');
       if (appEl) appEl.style.height = window.innerHeight + 'px';
@@ -1175,13 +1297,15 @@ var APP_CONFIG = {
     window.addEventListener('resize', sizeMapPage);
 
     const map = L.map('map').setView([19.1700, 99.9080], 14);
-    const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19, attribution: '&copy; OpenStreetMap'
-    }).addTo(map);
-    const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19, attribution: 'Tiles &copy; Esri'
+    // ชั้นแผนที่: Google / OpenStreetMap และดาวเทียม (เลือกได้จากปุ่ม 🗺️ — จำค่าที่เลือกไว้ในเครื่อง)
+    const mapBase = createMapBase(map, {
+      onFallback: function(kind, to){ showToast('โหลดแผนที่ Google ไม่ได้ ใช้ ' + (to === 'osm' ? 'OpenStreetMap' : 'Esri') + ' แทน', 'error'); }
     });
-    let onSatellite = false;
+    const baseMenu = document.getElementById('baseMenu');
+    mapBase.mountMenu(baseMenu);
+    document.getElementById('baseMenuBtn').addEventListener('click', function(){
+      baseMenu.style.display = (baseMenu.style.display === 'block') ? 'none' : 'block';
+    });
     setTimeout(function(){ sizeMapPage(); map.invalidateSize(); }, 200);
     setTimeout(function(){ sizeMapPage(); map.invalidateSize(); }, 600);
 
@@ -1192,11 +1316,19 @@ var APP_CONFIG = {
         iconSize: [16,16], iconAnchor:[8,8]
       });
     }
+    // โคมไฟ: จุดเล็กสีเหลืองขอบทอง เพื่อไม่ให้สับสนกับจุดแจ้งซ่อม
+    function lampIcon(){
+      return L.divIcon({
+        className: '',
+        html: `<div style="width:11px;height:11px;border-radius:50%;background:${LAMP_FILL};border:1.5px solid ${LAMP_BORDER};box-shadow:0 1px 3px #0005;"></div>`,
+        iconSize: [11,11], iconAnchor:[5.5,5.5]
+      });
+    }
 
     function userLocationIcon(){
       return L.divIcon({
         className: '',
-        html: '<div style="width:18px;height:18px;border-radius:50%;background:#2B7DE9;border:3px solid #fff;box-shadow:0 0 0 4px #2B7DE955, 0 2px 8px #0008;"></div>',
+        html: `<div style="width:18px;height:18px;border-radius:50%;background:${USER_COLOR};border:3px solid #fff;box-shadow:0 0 0 4px ${USER_COLOR}44, 0 2px 8px #0008;"></div>`,
         iconSize: [18,18], iconAnchor:[9,9]
       });
     }
@@ -1216,7 +1348,7 @@ var APP_CONFIG = {
           userMarker = L.marker([lat, lng], {icon: userLocationIcon(), zIndexOffset: 1000})
             .addTo(map)
             .bindPopup('📍 ตำแหน่งของคุณ (โดยประมาณ)');
-          userAccuracyCircle = L.circle([lat, lng], { radius: acc, color:'#2B7DE9', weight:1, fillColor:'#2B7DE9', fillOpacity:0.12 }).addTo(map);
+          userAccuracyCircle = L.circle([lat, lng], { radius: acc, color: USER_COLOR, weight:1, fillColor: USER_COLOR, fillOpacity:0.10 }).addTo(map);
           if(recenter) map.setView([lat, lng], 16);
         },
         err => {
@@ -1229,9 +1361,8 @@ var APP_CONFIG = {
     document.getElementById('locateBtn').addEventListener('click', () => locateUser(true));
 
     document.getElementById('toggleSatelliteBtn').addEventListener('click', function(){
-      onSatellite = !onSatellite;
-      if(onSatellite){ map.removeLayer(streetLayer); map.addLayer(satelliteLayer); this.style.background = '#E7B33E'; }
-      else { map.removeLayer(satelliteLayer); map.addLayer(streetLayer); this.style.background = '#fff'; }
+      const on = mapBase.toggleSat();
+      this.style.background = on ? '#E7B33E' : '#fff';
     });
 
     let lampsVisible = true;
@@ -1240,20 +1371,8 @@ var APP_CONFIG = {
       if(lampsVisible){ map.addLayer(lampLayer); this.style.opacity = '1'; }
       else { map.removeLayer(lampLayer); this.style.opacity = '0.45'; }
     });
-    // Try to show the user's position automatically on load (silently — if the
-    // browser hasn't granted permission yet this just shows the normal
-    // permission prompt; if denied, the rest of the map still works fine).
+    // ขอตำแหน่งผู้ใช้ตอนเปิดหน้า (ถ้าไม่อนุญาต แผนที่ส่วนอื่นยังใช้งานได้ปกติ)
     locateUser(false);
-
-    function statusColor(status){
-      switch(status){
-        case 'รับแจ้งแล้ว': return '#95690C';
-        case 'กำลังซ่อม': return '#128077';
-        case 'รออะไหล่/ติดปัญหา': return '#7A3FC2';
-        case 'ซ่อมเสร็จ': return '#1F9E6E';
-        default: return '#95690C';
-      }
-    }
 
     showLoading('กำลังโหลดแผนที่...');
     let loaded = 0;
@@ -1262,21 +1381,20 @@ var APP_CONFIG = {
       loaded++;
       if(loaded>=2 && !doneAlready){ doneAlready = true; hideLoading(); }
     }
-    // Safety net: even if something unexpected stalls the two calls below
-    // (network issue, server exception that doesn't reach either handler),
-    // never leave the spinner stuck forever.
+    // กันหน้าจอหมุนค้างตลอดไปหากเครือข่ายมีปัญหา
     setTimeout(function(){
       if(!doneAlready){ doneAlready = true; hideLoading(); showToast('โหลดข้อมูลแผนที่ไม่ครบ ลองรีเฟรชอีกครั้ง', 'error'); }
     }, 15000);
 
     const lampLayer = L.layerGroup().addTo(map);
+    const reportLayer = L.layerGroup().addTo(map);
 
     google.script.run.withSuccessHandler(lamps => {
       try {
         lamps.forEach(l => {
           try {
             if(!l.Lat || !l.Lng) return;
-            L.marker([l.Lat, l.Lng], {icon: colorIcon('#D99A1E')})
+            L.marker([l.Lat, l.Lng], {icon: lampIcon()})
               .addTo(lampLayer)
               .bindPopup(`<b>${escapeHtml(l.LampID)}</b><br>${escapeHtml(l.Zone || '')}<br>${escapeHtml(l.Note || '')}`);
           } catch(markerErr) {
@@ -1288,23 +1406,77 @@ var APP_CONFIG = {
       }
     }).withFailureHandler(checkDone).getLamps();
 
+    // ---------- จุดแจ้งซ่อม + ตัวเลือกแสดงจุด "ซ่อมเสร็จ" ตามเดือน ----------
+    const DONE = 'ซ่อมเสร็จ';
+    const RECENT_DAYS = 14;
+    const THAI_MONTHS = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+    let allReports = [];
+    const doneFilter = document.getElementById('doneFilter');
+    const doneCount = document.getElementById('doneCount');
+
+    function doneDate(r){ return new Date(r.completedAt || r.timestamp); }
+    function doneMonthKey(r){
+      const d = doneDate(r);
+      if(isNaN(d.getTime())) return '';
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    }
+    function keepDone(r, sel){
+      if(sel === 'all') return true;
+      if(sel === 'none') return false;
+      if(sel === 'recent'){
+        const t = doneDate(r).getTime();
+        return isNaN(t) || t >= Date.now() - RECENT_DAYS * 86400000;   // ไม่มีวันที่เสร็จ = แสดงไว้ก่อน
+      }
+      return doneMonthKey(r) === sel;
+    }
+    function buildDoneMonthOptions(){
+      const counts = {};
+      allReports.forEach(r => { if(r.status === DONE){ const k = doneMonthKey(r); if(k) counts[k] = (counts[k] || 0) + 1; } });
+      const keys = Object.keys(counts).sort().reverse();
+      const monthOpts = keys.map(k => {
+        const y = parseInt(k.slice(0, 4), 10), m = parseInt(k.slice(5), 10);
+        return '<option value="' + k + '">' + THAI_MONTHS[m - 1] + ' ' + (y + 543) + ' (' + counts[k] + ')</option>';
+      }).join('');
+      const keep = doneFilter.value;
+      doneFilter.innerHTML = '<option value="recent">ล่าสุด ' + RECENT_DAYS + ' วัน</option><option value="all">ทั้งหมด</option>' +
+        monthOpts + '<option value="none">ไม่แสดง</option>';
+      doneFilter.value = Array.prototype.some.call(doneFilter.options, o => o.value === keep) ? keep : 'recent';
+    }
+    function renderReportPins(){
+      reportLayer.clearLayers();
+      const sel = doneFilter.value;
+      let doneShown = 0;
+      allReports.forEach(r => {
+        try {
+          const lat = parseFloat(r.lat), lng = parseFloat(r.lng);
+          if(!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
+          if(r.status === DONE){
+            if(!keepDone(r, sel)) return;
+            doneShown++;
+          }
+          const finished = (r.status === DONE && r.completedAt) ? `<br><small>เสร็จเมื่อ ${formatDateThai(r.completedAt)}</small>` : '';
+          L.marker([lat, lng], {icon: colorIcon(statusColor(r.status))})
+            .addTo(reportLayer)
+            .bindPopup(`<b>${escapeHtml(r.reportId)}</b><br>${escapeHtml(r.problemType)}<br><span style="color:${statusColor(r.status)};font-weight:600;">${escapeHtml(r.status)}</span>${finished}`);
+        } catch(markerErr) {
+          console.error('ข้ามจุดแจ้งซ่อมที่ข้อมูลผิดปกติ:', r, markerErr);
+        }
+      });
+      doneCount.textContent = (sel === 'none') ? '' : 'แสดง ' + doneShown + ' จุด';
+    }
+    doneFilter.addEventListener('change', renderReportPins);
+
     google.script.run.withSuccessHandler(reports => {
       try {
-        reports.forEach(r => {
-          try {
-            if(!r.lat || !r.lng) return;
-            L.marker([r.lat, r.lng], {icon: colorIcon(statusColor(r.status))})
-              .addTo(map)
-              .bindPopup(`<b>${escapeHtml(r.reportId)}</b><br>${escapeHtml(r.problemType)}<br><span style="color:${statusColor(r.status)};font-weight:600;">${escapeHtml(r.status)}</span>`);
-          } catch(markerErr) {
-            console.error('ข้ามจุดแจ้งซ่อมที่ข้อมูลผิดปกติ:', r, markerErr);
-          }
-        });
+        allReports = reports || [];
+        buildDoneMonthOptions();
+        renderReportPins();
       } finally {
         checkDone();
       }
-    }).withFailureHandler(checkDone).getMapReports();
-  </script></template>
+    }).withFailureHandler(checkDone).getMapReports(true);
+  </script>
+</template>
 <template id="h-tech-login">  <style>
     .login-hero{ text-align:center; padding:44px 24px 20px; }
     .login-icon{
@@ -1383,10 +1555,10 @@ var APP_CONFIG = {
             showToast('บัญชีนี้ไม่มีสิทธิ์เข้าหน้าช่าง', 'error');
             return;
           }
-          sessionStorage.setItem('twt_token', res.token);
-          sessionStorage.setItem('twt_username', res.username);
-          sessionStorage.setItem('twt_role', res.role);
-          sessionStorage.setItem('twt_fullName', res.fullName);
+          AuthStore.setItem('twt_token', res.token);
+          AuthStore.setItem('twt_username', res.username);
+          AuthStore.setItem('twt_role', res.role);
+          AuthStore.setItem('twt_fullName', res.fullName);
           goTo('tech-dashboard');
         })
         .withFailureHandler(function(err){ hideLoading(); showToast('เกิดข้อผิดพลาด: ' + err.message, 'error'); })
@@ -1618,10 +1790,10 @@ var APP_CONFIG = {
     }
 
     function boot(){
-      TOKEN = sessionStorage.getItem('twt_token');
-      USERNAME = sessionStorage.getItem('twt_username');
-      ROLE = sessionStorage.getItem('twt_role');
-      FULL_NAME = sessionStorage.getItem('twt_fullName') || '';
+      TOKEN = AuthStore.getItem('twt_token');
+      USERNAME = AuthStore.getItem('twt_username');
+      ROLE = AuthStore.getItem('twt_role');
+      FULL_NAME = AuthStore.getItem('twt_fullName') || '';
       if(!TOKEN || !USERNAME){ goTo('tech-login'); return; }
       IS_MASTER = (ROLE === 'admin' || ROLE === 'staff');
       document.getElementById('whoName').textContent = FULL_NAME || USERNAME;
@@ -1630,7 +1802,7 @@ var APP_CONFIG = {
       }
       // Restore whichever tab was active before navigating away (e.g. to a
       // lamp's detail/history page) instead of always resetting to "queue".
-      var lastTab = sessionStorage.getItem('twt_last_tab') || 'queue';
+      var lastTab = AuthStore.getItem('twt_last_tab') || 'queue';
       switchTab(lastTab);
     }
 
@@ -1639,7 +1811,7 @@ var APP_CONFIG = {
         .withSuccessHandler(function(){})
         .withFailureHandler(function(){})
         .logoutSession(TOKEN);
-      sessionStorage.clear();
+      AuthStore.clear();
       goTo('home');
     }
 
@@ -1649,7 +1821,7 @@ var APP_CONFIG = {
         var btn = document.getElementById('tab'+t.charAt(0).toUpperCase()+t.slice(1)+'Btn');
         if(btn) btn.classList.toggle('active', t===tab);
       });
-      sessionStorage.setItem('twt_last_tab', tab);
+      AuthStore.setItem('twt_last_tab', tab);
       if(tab === 'queue') loadQueue();
       if(tab === 'active') loadMyJobs('active');
       if(tab === 'history') loadMyJobs('history');
@@ -2057,9 +2229,7 @@ var APP_CONFIG = {
         var center = jobLoc ? [jobLoc.lat, jobLoc.lng] : [19.1700, 99.9080];
         if(!lampMiniMapInstance){
           lampMiniMapInstance = L.map('lampMiniMap').setView(center, jobLoc ? 18 : 14);
-          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19, attribution: '&copy; OpenStreetMap'
-          }).addTo(lampMiniMapInstance);
+          createMapBase(lampMiniMapInstance);
           lampMiniMapInstance.on('click', function(e){ placeActualPin_(e.latlng.lat, e.latlng.lng); });
         } else {
           setTimeout(function(){ lampMiniMapInstance.invalidateSize(); lampMiniMapInstance.setView(center, jobLoc ? 18 : 14); }, 150);
@@ -2270,7 +2440,7 @@ var APP_CONFIG = {
     function hasValidCoord(v){
       return v !== '' && v !== null && v !== undefined && !isNaN(parseFloat(v));
     }
-    var lampStreetLayer = null, lampSatelliteLayer = null, lampOnSatellite = false;
+    var lampBase = null, lampOnSatellite = false;
     var lampMapInited = false;
     var lampsVisibleFlag = true;
     var lampEditMode = false; // default: view-only, so browsing the map never accidentally moves a pin
@@ -2342,20 +2512,14 @@ var APP_CONFIG = {
       sizeLampMap();
       if(!lampMapInited){
         lampMap = L.map('lampMap').setView([19.1700, 99.9080], 14);
-        lampStreetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 19, attribution: '&copy; OpenStreetMap'
-        }).addTo(lampMap);
-        lampSatelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-          maxZoom: 19, attribution: 'Tiles &copy; Esri'
-        });
+        lampBase = createMapBase(lampMap);
         lampMap.on('click', onLampMapClick);
         lampLayer = L.layerGroup().addTo(lampMap);
         lampMapInited = true;
         document.getElementById('lampLocateBtn').addEventListener('click', () => locateLampUser(true));
         document.getElementById('toggleSatelliteLampBtn').addEventListener('click', function(){
-          lampOnSatellite = !lampOnSatellite;
-          if(lampOnSatellite){ lampMap.removeLayer(lampStreetLayer); lampMap.addLayer(lampSatelliteLayer); this.style.background = '#E7B33E'; }
-          else { lampMap.removeLayer(lampSatelliteLayer); lampMap.addLayer(lampStreetLayer); this.style.background = '#fff'; }
+          lampOnSatellite = lampBase.toggleSat();
+          this.style.background = lampOnSatellite ? '#E7B33E' : '#fff';
         });
         document.getElementById('toggleLampsBtn').addEventListener('click', function(){
           lampsVisibleFlag = !lampsVisibleFlag;
@@ -2696,10 +2860,10 @@ var APP_CONFIG = {
             showToast('บัญชีนี้ไม่มีสิทธิ์เข้าหน้าแอดมิน', 'error');
             return;
           }
-          sessionStorage.setItem('twt_token', res.token);
-          sessionStorage.setItem('twt_username', res.username);
-          sessionStorage.setItem('twt_role', res.role);
-          sessionStorage.setItem('twt_fullName', res.fullName);
+          AuthStore.setItem('twt_token', res.token);
+          AuthStore.setItem('twt_username', res.username);
+          AuthStore.setItem('twt_role', res.role);
+          AuthStore.setItem('twt_fullName', res.fullName);
           goTo('admin-dashboard');
         })
         .withFailureHandler(err => { hideLoading(); showToast('เกิดข้อผิดพลาด: ' + err.message, 'error'); })
@@ -2744,8 +2908,8 @@ var APP_CONFIG = {
     .stat-grid-admin{ display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:16px; }
     @media (max-width:820px){ .stat-grid-admin{ grid-template-columns:repeat(2,1fr); } }
     .stat-card-a{ background:#fff; border-radius:12px; padding:16px; text-align:center; border-top:4px solid var(--navy-mid); box-shadow:0 4px 14px -10px #0004; }
-    .stat-card-a.received{ border-top-color:#C7841E; }
-    .stat-card-a.progress{ border-top-color:#128077; }
+    .stat-card-a.received{ border-top-color:#1E5FC7; }
+    .stat-card-a.progress{ border-top-color:#F57C00; }
     .stat-card-a.waiting{ border-top-color:#7A3FC2; }
     .stat-card-a.done{ border-top-color:#1F9E6E; }
     .stat-num-a{ font-family:'Kanit',sans-serif; font-weight:700; font-size:26px; color:var(--ink); }
@@ -2820,7 +2984,7 @@ var APP_CONFIG = {
       box-shadow:0 8px 20px -8px #0008; font-size:12px; display:flex; flex-direction:column; gap:5px; max-width:240px; }
     .lg-row{ display:flex; align-items:center; gap:8px; }
     .lg-dot{ width:10px; height:10px; border-radius:50%; flex:none; }
-    .lg-dot.lamp{ background:#D99A1E; border:1.5px solid #fff; box-shadow:0 0 0 1px #D99A1E; }
+    .lg-dot.lamp{ background:#FFD54F; border:1.5px solid #B8860B; box-shadow:none; }
     .map-note{ padding:8px 14px; font-size:12px; line-height:1.6; color:var(--muted); background:#F7F8FC; border-top:1px solid var(--line); }
     @media print{ .view-toggle{ display:none !important; } }
   </style>
@@ -2903,13 +3067,15 @@ var APP_CONFIG = {
       <div id="reportsMapWrap">
         <div id="repMap"></div>
         <div id="repLegend"></div>
+        <div id="repBaseMenu" style="display:none; position:absolute; right:66px; bottom:120px; z-index:1100; background:#fff; border-radius:12px; padding:12px 14px; box-shadow:0 8px 20px -8px #0008; font-size:13px; max-width:240px;"></div>
         <div class="map-fab-col no-print">
           <button type="button" class="map-fab" id="btnFit" title="ดูทุกจุดที่แสดง" onclick="fitReports()">🎯</button>
           <button type="button" class="map-fab" id="btnSat" title="ภาพถ่ายดาวเทียม" onclick="toggleRepSat()">🛰️</button>
+          <button type="button" class="map-fab" id="btnBase" title="เลือกชั้นแผนที่" onclick="toggleRepBaseMenu()">🗺️</button>
           <button type="button" class="map-fab" id="btnLamps" title="แสดง/ซ่อนโคมไฟ" onclick="toggleRepLamps()">💡</button>
           <button type="button" class="map-fab" id="btnLocate" title="ตำแหน่งของฉัน" onclick="locateAdmin()">📍</button>
         </div>
-        <div class="map-note">แผนที่แสดงเฉพาะรายการที่ตรงกับตัวกรองด้านบน • ชื่อถนน/ซอยมาจากข้อมูล OpenStreetMap ซูมเข้าตั้งแต่ระดับ 17 ขึ้นไปจะเห็นชื่อซอย (ถ้าซอยใดยังไม่มีชื่อ เพิ่มได้ที่ openstreetmap.org ภายในไม่กี่วันชื่อจะขึ้นที่นี่) • ปุ่ม 🛰️ สลับเป็นภาพถ่ายดาวเทียมพร้อมชื่อถนน</div>
+        <div class="map-note">แผนที่แสดงเฉพาะรายการที่ตรงกับตัวกรองด้านบน • ชื่อถนน/ซอยมาจากข้อมูล OpenStreetMap ซูมเข้าตั้งแต่ระดับ 17 ขึ้นไปจะเห็นชื่อซอย (ถ้าซอยใดยังไม่มีชื่อ เพิ่มได้ที่ openstreetmap.org ภายในไม่กี่วันชื่อจะขึ้นที่นี่) • ปุ่ม 🛰️ สลับเป็นภาพถ่ายดาวเทียมพร้อมชื่อถนน • ปุ่ม 🗺️ เลือกแหล่งแผนที่ (Google / OpenStreetMap / Esri)</div>
       </div>
 
       <div class="table-wrap" id="reportsTableWrap">
@@ -3040,10 +3206,10 @@ var APP_CONFIG = {
     let villagesCache = [];
 
     function boot(){
-      TOKEN = sessionStorage.getItem('twt_token');
-      USERNAME = sessionStorage.getItem('twt_username');
-      ROLE = sessionStorage.getItem('twt_role');
-      const fullName = sessionStorage.getItem('twt_fullName');
+      TOKEN = AuthStore.getItem('twt_token');
+      USERNAME = AuthStore.getItem('twt_username');
+      ROLE = AuthStore.getItem('twt_role');
+      const fullName = AuthStore.getItem('twt_fullName');
       if(!TOKEN || !USERNAME || (ROLE!=='admin' && ROLE!=='staff')){ goTo('admin-login'); return; }
       IS_ADMIN = (ROLE === 'admin');
       document.getElementById('rolePill').textContent = '👤 ' + (fullName||USERNAME) + (IS_ADMIN ? ' (Super Admin)' : ' (เจ้าหน้าที่)');
@@ -3054,7 +3220,7 @@ var APP_CONFIG = {
       loadReports();
     }
 
-    function logout(){ google.script.run.logoutSession(TOKEN); sessionStorage.clear(); goTo('home'); }
+    function logout(){ google.script.run.logoutSession(TOKEN); AuthStore.clear(); goTo('home'); }
 
     function switchTab(tab){
       ['reports','users','data','deleted'].forEach(t=>{
@@ -3373,12 +3539,11 @@ var APP_CONFIG = {
 
     // ---------- MAP VIEW: เหตุการณ์ทั้งหมดบนแผนที่ (มีภาพถ่ายดาวเทียม / โคมไฟ / ตำแหน่งของฉัน) ----------
     let mapViewOn = false, repMap = null, repLayer = null, lampMapLayer = null;
-    let streetTiles = null, satTiles = null, satLabelTiles = [];
-    let onSat = false, lampsOn = true, lampsLoaded = false, lastFiltered = [];
+    let repBase = null;
+    let lampsOn = true, lampsLoaded = false, lastFiltered = [];
     let userMarkerM = null, userCircleM = null;
-    const REP_COLORS = { 'รับแจ้งแล้ว':'#95690C', 'กำลังซ่อม':'#128077', 'รออะไหล่/ติดปัญหา':'#7A3FC2', 'ซ่อมเสร็จ':'#1F9E6E' };
     const REP_CENTER = [19.1700, 99.9080];
-    function repColor(s){ return REP_COLORS[s] || '#95690C'; }
+    function repColor(s){ return statusColor(s); }   // สีสถานะใช้ร่วมกับหน้าแผนที่อื่น
 
     function setReportsView(mode){
       mapViewOn = (mode === 'map');
@@ -3396,12 +3561,10 @@ var APP_CONFIG = {
     function initReportsMap(){
       if(repMap) return;
       repMap = L.map('repMap', { preferCanvas: true }).setView(REP_CENTER, 14);
-      streetTiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(repMap);
-      satTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, attribution: 'Tiles &copy; Esri' });
-      satLabelTiles = [
-        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 5 }),
-        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, zIndex: 6 })
-      ];
+      repBase = createMapBase(repMap, {
+        onFallback: function(kind, to){ showToast('โหลดแผนที่ Google ไม่ได้ ใช้ ' + (to === 'osm' ? 'OpenStreetMap' : 'Esri') + ' แทน', 'error'); }
+      });
+      repBase.mountMenu(document.getElementById('repBaseMenu'));
       repLayer = L.layerGroup().addTo(repMap);
       lampMapLayer = L.layerGroup();
       if(lampsOn){ lampMapLayer.addTo(repMap); loadMapLamps(); }
@@ -3458,15 +3621,13 @@ var APP_CONFIG = {
 
     function toggleRepSat(){
       if(!repMap) return;
-      onSat = !onSat;
-      if(onSat){
-        repMap.removeLayer(streetTiles); satTiles.addTo(repMap);
-        satLabelTiles.forEach(function(l){ l.addTo(repMap); });
-      } else {
-        satLabelTiles.forEach(function(l){ repMap.removeLayer(l); });
-        repMap.removeLayer(satTiles); streetTiles.addTo(repMap);
-      }
-      document.getElementById('btnSat').classList.toggle('on', onSat);
+      const on = repBase.toggleSat();
+      document.getElementById('btnSat').classList.toggle('on', on);
+    }
+
+    function toggleRepBaseMenu(){
+      const m = document.getElementById('repBaseMenu');
+      m.style.display = (m.style.display === 'block') ? 'none' : 'block';
     }
 
     function loadMapLamps(){
@@ -3476,7 +3637,7 @@ var APP_CONFIG = {
         (list || []).forEach(function(l){
           const lat = parseFloat(l.Lat), lng = parseFloat(l.Lng);
           if(!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
-          L.circleMarker([lat, lng], { radius: 5, color: '#fff', weight: 1.5, fillColor: '#D99A1E', fillOpacity: 0.95 })
+          L.circleMarker([lat, lng], { radius: 5, color: LAMP_BORDER, weight: 1.5, fillColor: LAMP_FILL, fillOpacity: 0.95 })
             .bindPopup('<b>' + escapeHtml(l.LampID) + '</b><br>' + escapeHtml(l.Zone || '') + (l.Note ? '<br>' + escapeHtml(l.Note) : ''))
             .addTo(lampMapLayer);
         });
@@ -3500,8 +3661,8 @@ var APP_CONFIG = {
         const ll = [pos.coords.latitude, pos.coords.longitude];
         if(userMarkerM) repMap.removeLayer(userMarkerM);
         if(userCircleM) repMap.removeLayer(userCircleM);
-        userCircleM = L.circle(ll, { radius: pos.coords.accuracy, color: '#2B7DE9', weight: 1, fillColor: '#2B7DE9', fillOpacity: 0.12 }).addTo(repMap);
-        userMarkerM = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#2B7DE9', fillOpacity: 1 }).bindPopup('📍 ตำแหน่งของคุณ (โดยประมาณ)').addTo(repMap);
+        userCircleM = L.circle(ll, { radius: pos.coords.accuracy, color: USER_COLOR, weight: 1, fillColor: USER_COLOR, fillOpacity: 0.10 }).addTo(repMap);
+        userMarkerM = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: USER_COLOR, fillOpacity: 1 }).bindPopup('📍 ตำแหน่งของคุณ (โดยประมาณ)').addTo(repMap);
         repMap.setView(ll, 16);
       }, function(){
         showToast('ไม่สามารถระบุตำแหน่งของคุณได้ กรุณาอนุญาตสิทธิ์เข้าถึงตำแหน่ง', 'error');
@@ -3682,8 +3843,8 @@ var APP_CONFIG = {
 <template id="s-monthly-report">  <script>
     var TOKEN = '', ROLE = '';
     (function initAuth(){
-      TOKEN = sessionStorage.getItem('twt_token');
-      ROLE = sessionStorage.getItem('twt_role');
+      TOKEN = AuthStore.getItem('twt_token');
+      ROLE = AuthStore.getItem('twt_role');
       if(!TOKEN || (ROLE !== 'admin' && ROLE !== 'staff')){ goTo('admin-login'); return; }
       if(ROLE === 'admin') document.getElementById('closeMonthBtn').style.display = '';
     })();
@@ -4023,8 +4184,8 @@ var APP_CONFIG = {
     var materialTypeOptions = null;
 
     (function initAuth(){
-      TOKEN = sessionStorage.getItem('twt_token');
-      ROLE = sessionStorage.getItem('twt_role');
+      TOKEN = AuthStore.getItem('twt_token');
+      ROLE = AuthStore.getItem('twt_role');
       if(!TOKEN){ goTo('tech-login'); return; }
     })();
 
@@ -4373,8 +4534,8 @@ var APP_CONFIG = {
   <script>
     var TOKEN = '', ROLE = '';
     (function initAuth(){
-      TOKEN = sessionStorage.getItem('twt_token');
-      ROLE = sessionStorage.getItem('twt_role');
+      TOKEN = AuthStore.getItem('twt_token');
+      ROLE = AuthStore.getItem('twt_role');
       if(!TOKEN || ROLE !== 'admin'){ goTo('admin-login'); return; }
     })();
 
@@ -4512,23 +4673,21 @@ var APP_CONFIG = {
     });
 
     // ---------- Lamp list (map) ----------
-    var lampMgrStreetLayer = null, lampMgrSatelliteLayer = null, lampMgrOnSatellite = false;
+    var lampMgrBase = null, lampMgrOnSatellite = false;
     var lampMgrLampLayer = null, lampMgrLampsVisible = true;
     var lampMgrControlsWired = false;
 
     function initLampMgrMap(){
       if(!lampMgrMap){
         lampMgrMap = L.map('lampMgrMap').setView([19.1700, 99.9080], 14);
-        lampMgrStreetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(lampMgrMap);
-        lampMgrSatelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles &copy; Esri' });
+        lampMgrBase = createMapBase(lampMgrMap);
         lampMgrLampLayer = L.layerGroup().addTo(lampMgrMap);
       }
       if(!lampMgrControlsWired){
         lampMgrControlsWired = true;
         document.getElementById('toggleSatelliteMgrBtn').addEventListener('click', function(){
-          lampMgrOnSatellite = !lampMgrOnSatellite;
-          if(lampMgrOnSatellite){ lampMgrMap.removeLayer(lampMgrStreetLayer); lampMgrMap.addLayer(lampMgrSatelliteLayer); this.style.background = '#E7B33E'; }
-          else { lampMgrMap.removeLayer(lampMgrSatelliteLayer); lampMgrMap.addLayer(lampMgrStreetLayer); this.style.background = '#fff'; }
+          lampMgrOnSatellite = lampMgrBase.toggleSat();
+          this.style.background = lampMgrOnSatellite ? '#E7B33E' : '#fff';
         });
         document.getElementById('toggleLampsMgrBtn').addEventListener('click', function(){
           lampMgrLampsVisible = !lampMgrLampsVisible;
@@ -4738,7 +4897,7 @@ var APP_CONFIG = {
       ensureLampsLoaded(function(){
         if(!miniMapPicker){
           miniMapPicker = L.map('miniMapPicker').setView([lat, lng], 18);
-          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(miniMapPicker);
+          createMapBase(miniMapPicker);
         } else {
           setTimeout(function(){ miniMapPicker.invalidateSize(); miniMapPicker.setView([lat, lng], 18); }, 150);
         }
