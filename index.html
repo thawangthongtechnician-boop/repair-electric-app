@@ -32,7 +32,7 @@ window.addEventListener('appinstalled', function(){ window.__installPrompt = nul
    ได้จาก Apps Script > Deploy > Manage deployments > Web app URL
    ============================================================ */
 var APP_CONFIG = {
-  API_URL: 'https://script.google.com/macros/s/AKfycbzfCpOXPywMlMNprYXKJwSCdYm2q41tO8zmy92NnyQM9pnNXHXJk0UvufOa1h6IMDe9uw/exec'
+  API_URL: 'วางลิงก์ Web App ของ Apps Script ตรงนี้ (ลงท้ายด้วย /exec)'
 };
 </script>
 </head>
@@ -2986,7 +2986,12 @@ function createMapBase(map, hooks){
     .lg-dot{ width:10px; height:10px; border-radius:50%; flex:none; }
     .lg-dot.lamp{ background:#FFD54F; border:1.5px solid #B8860B; box-shadow:none; }
     .map-note{ padding:8px 14px; font-size:12px; line-height:1.6; color:var(--muted); background:#F7F8FC; border-top:1px solid var(--line); }
-    @media print{ .view-toggle{ display:none !important; } }
+    .map-filterbar{ display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:10px 14px; background:#fff; border-bottom:1px solid var(--line); font-size:13px; }
+    .map-filterbar select, .map-filterbar input{ border:1.5px solid var(--line); border-radius:8px; padding:6px 8px; font-size:13px; font-family:inherit; background:#fff; }
+    .map-filterbar input[type=number]{ width:72px; }
+    .map-filterbar .df-box{ display:none; align-items:center; gap:6px; }
+    .map-filterbar .df-count{ color:var(--muted); }
+    @media print{ .view-toggle, .map-filterbar{ display:none !important; } }
   </style>
 </template>
 <template id="b-admin-dashboard">  <div class="app">
@@ -3065,6 +3070,20 @@ function createMapBase(map, hooks){
       </div>
 
       <div id="reportsMapWrap">
+        <div class="map-filterbar no-print">
+          <b>จุดซ่อมเสร็จ:</b>
+          <select id="dfMode" onchange="onDoneFilterChange()">
+            <option value="all">ทั้งหมด</option>
+            <option value="days">ล่าสุด … วัน (กำหนดจำนวนวัน)</option>
+            <option value="range">ช่วงวันที่ (จากวันไหน ถึงวันไหน)</option>
+            <option value="month">เลือกเดือน</option>
+            <option value="none">ไม่แสดง</option>
+          </select>
+          <span class="df-box" id="dfDaysBox">ล่าสุด <input type="number" id="dfDays" min="1" max="3650" value="14" oninput="onDoneFilterChange()"> วัน</span>
+          <span class="df-box" id="dfRangeBox">จาก <input type="date" id="dfFrom" onchange="onDoneFilterChange()"> ถึง <input type="date" id="dfTo" onchange="onDoneFilterChange()"></span>
+          <span class="df-box" id="dfMonthBox"><select id="dfMonth" onchange="onDoneFilterChange()"></select></span>
+          <span class="df-count" id="dfCount"></span>
+        </div>
         <div id="repMap"></div>
         <div id="repLegend"></div>
         <div id="repBaseMenu" style="display:none; position:absolute; right:66px; bottom:120px; z-index:1100; background:#fff; border-radius:12px; padding:12px 14px; box-shadow:0 8px 20px -8px #0008; font-size:13px; max-width:240px;"></div>
@@ -3075,7 +3094,7 @@ function createMapBase(map, hooks){
           <button type="button" class="map-fab" id="btnLamps" title="แสดง/ซ่อนโคมไฟ" onclick="toggleRepLamps()">💡</button>
           <button type="button" class="map-fab" id="btnLocate" title="ตำแหน่งของฉัน" onclick="locateAdmin()">📍</button>
         </div>
-        <div class="map-note">แผนที่แสดงเฉพาะรายการที่ตรงกับตัวกรองด้านบน • ชื่อถนน/ซอยมาจากข้อมูล OpenStreetMap ซูมเข้าตั้งแต่ระดับ 17 ขึ้นไปจะเห็นชื่อซอย (ถ้าซอยใดยังไม่มีชื่อ เพิ่มได้ที่ openstreetmap.org ภายในไม่กี่วันชื่อจะขึ้นที่นี่) • ปุ่ม 🛰️ สลับเป็นภาพถ่ายดาวเทียมพร้อมชื่อถนน • ปุ่ม 🗺️ เลือกแหล่งแผนที่ (Google / OpenStreetMap / Esri)</div>
+        <div class="map-note">แผนที่แสดงเฉพาะรายการที่ตรงกับตัวกรองด้านบน • ชื่อถนน/ซอยมาจากข้อมูล OpenStreetMap ซูมเข้าตั้งแต่ระดับ 17 ขึ้นไปจะเห็นชื่อซอย (ถ้าซอยใดยังไม่มีชื่อ เพิ่มได้ที่ openstreetmap.org ภายในไม่กี่วันชื่อจะขึ้นที่นี่) • ปุ่ม 🛰️ สลับเป็นภาพถ่ายดาวเทียมพร้อมชื่อถนน • ปุ่ม 🗺️ เลือกแหล่งแผนที่ (Google / OpenStreetMap / Esri) • จุดซ่อมเสร็จกรองตาม <b>วันที่ซ่อมเสร็จ</b> จากช่องด้านบนแผนที่ (ไม่ใช้ช่อง “เดือน-ปี” ของตัวกรองหลัก ซึ่งนับจากวันที่แจ้ง)</div>
       </div>
 
       <div class="table-wrap" id="reportsTableWrap">
@@ -3284,31 +3303,40 @@ function createMapBase(map, hooks){
       }).getAllReportsForAdmin(TOKEN);
     }
 
-    function applyFilters(){
-      const search = document.getElementById('fSearch').value.trim().toLowerCase();
-      const month = document.getElementById('fMonth').value; // yyyy-mm
-      const status = document.getElementById('fStatus').value;
-      const village = document.getElementById('fVillage').value;
-      const tech = document.getElementById('fTech').value;
+    let lastFilters = null;
+    function readFilters(){
+      return {
+        search: document.getElementById('fSearch').value.trim().toLowerCase(),
+        month: document.getElementById('fMonth').value, // yyyy-mm (นับจากวันที่แจ้ง)
+        status: document.getElementById('fStatus').value,
+        village: document.getElementById('fVillage').value,
+        tech: document.getElementById('fTech').value
+      };
+    }
+    // ignoreMonth = true: ไม่ใช้ช่อง "เดือน-ปี" (ใช้กับจุดซ่อมเสร็จบนแผนที่ ซึ่งกรองตามวันที่ซ่อมเสร็จแทน)
+    function matchesFilters(r, f, ignoreMonth){
+      if(f.search){
+        const hay = [r.reportId,r.name,r.phone,r.problemType,r.locationNote,r.village].join(' ').toLowerCase();
+        if(hay.indexOf(f.search)===-1) return false;
+      }
+      if(f.month && !ignoreMonth){
+        const d = new Date(r.timestamp);
+        const ym = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+        if(ym !== f.month) return false;
+      }
+      if(f.status && r.status !== f.status) return false;
+      if(f.village && !(r.village||'').startsWith(f.village + ' ')) return false;
+      if(f.tech && r.technician !== f.tech) return false;
+      return true;
+    }
 
-      let filtered = allReports.filter(r=>{
-        if(search){
-          const hay = [r.reportId,r.name,r.phone,r.problemType,r.locationNote,r.village].join(' ').toLowerCase();
-          if(hay.indexOf(search)===-1) return false;
-        }
-        if(month){
-          const d = new Date(r.timestamp);
-          const ym = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-          if(ym !== month) return false;
-        }
-        if(status && r.status !== status) return false;
-        if(village && !(r.village||'').startsWith(village + ' ')) return false;
-        if(tech && r.technician !== tech) return false;
-        return true;
-      });
+    function applyFilters(){
+      const f = readFilters();
+      lastFilters = f;
+      const filtered = allReports.filter(r => matchesFilters(r, f, false));
       renderReportsTable(filtered);
       lastFiltered = filtered;
-      if(mapViewOn) renderReportsMap(filtered, true);
+      if(mapViewOn) refreshReportsMap(true);
     }
 
     function clearFilters(){
@@ -3554,7 +3582,7 @@ function createMapBase(map, hooks){
       if(mapViewOn){
         if(typeof L === 'undefined'){ showToast('โหลดไลบรารีแผนที่ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้า', 'error'); return; }
         initReportsMap();
-        setTimeout(function(){ repMap.invalidateSize(); renderReportsMap(lastFiltered, true); }, 60);
+        setTimeout(function(){ repMap.invalidateSize(); refreshReportsMap(true); }, 60);
       }
     }
 
@@ -3617,7 +3645,7 @@ function createMapBase(map, hooks){
         '<div class="lg-row"><span class="lg-dot lamp"></span>โคมไฟสาธารณะ</div>';
     }
 
-    function fitReports(){ if(repMap) renderReportsMap(lastFiltered, true); }
+    function fitReports(){ if(repMap) refreshReportsMap(true); }
 
     function toggleRepSat(){
       if(!repMap) return;
@@ -3667,6 +3695,64 @@ function createMapBase(map, hooks){
       }, function(){
         showToast('ไม่สามารถระบุตำแหน่งของคุณได้ กรุณาอนุญาตสิทธิ์เข้าถึงตำแหน่ง', 'error');
       }, { enableHighAccuracy: true, timeout: 10000 });
+    }
+
+    // ---------- ตัวกรอง "จุดซ่อมเสร็จ" บนแผนที่: ทั้งหมด / ล่าสุด N วัน / ช่วงวันที่ / เดือน / ไม่แสดง (นับจากวันที่ซ่อมเสร็จ) ----------
+    const DF_MONTHS = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+    let dfBuiltFor = null;
+    function doneDateOf(r){ return new Date(r.completedAt || r.timestamp); }
+    function monthKeyOf(d){ return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+    function buildDoneMonthOptions(){
+      if(dfBuiltFor === allReports) return;
+      dfBuiltFor = allReports;
+      const counts = {};
+      allReports.forEach(function(r){ if(r.status === 'ซ่อมเสร็จ'){ const d = doneDateOf(r); if(!isNaN(d.getTime())){ const k = monthKeyOf(d); counts[k] = (counts[k] || 0) + 1; } } });
+      const keys = Object.keys(counts).sort().reverse();
+      const sel = document.getElementById('dfMonth'), keep = sel.value;
+      sel.innerHTML = keys.length ? keys.map(function(k){
+        return '<option value="' + k + '">' + DF_MONTHS[parseInt(k.slice(5), 10) - 1] + ' ' + (parseInt(k.slice(0, 4), 10) + 543) + ' (' + counts[k] + ')</option>';
+      }).join('') : '<option value="">ยังไม่มีงานซ่อมเสร็จ</option>';
+      if(keep && counts[keep]) sel.value = keep;
+    }
+    function keepDoneByDate(r){
+      const mode = document.getElementById('dfMode').value;
+      if(mode === 'all') return true;
+      if(mode === 'none') return false;
+      const d = doneDateOf(r), t = d.getTime();
+      if(isNaN(t)) return false;
+      if(mode === 'days'){
+        const n = Math.max(1, parseInt(document.getElementById('dfDays').value, 10) || 1);
+        return t >= Date.now() - n * 86400000;
+      }
+      if(mode === 'month') return monthKeyOf(d) === document.getElementById('dfMonth').value;
+      if(mode === 'range'){
+        let a = document.getElementById('dfFrom').value, b = document.getElementById('dfTo').value;   // yyyy-mm-dd
+        if(a && b && a > b){ const x = a; a = b; b = x; }
+        if(a && t < new Date(a + 'T00:00:00').getTime()) return false;
+        if(b && t > new Date(b + 'T23:59:59.999').getTime()) return false;
+        return true;
+      }
+      return true;
+    }
+    // รายการบนแผนที่ = ตัวกรองหลัก (ค้นหา/สถานะ/หมู่บ้าน/ช่าง) แต่จุดซ่อมเสร็จใช้ตัวกรองวันที่ซ่อมเสร็จของแผนที่แทนช่อง "เดือน-ปี"
+    function refreshReportsMap(fit){
+      if(!repMap) return;
+      buildDoneMonthOptions();
+      const f = lastFilters || readFilters();
+      const list = allReports.filter(function(r){
+        if(r.status === 'ซ่อมเสร็จ') return matchesFilters(r, f, true) && keepDoneByDate(r);
+        return matchesFilters(r, f, false);
+      });
+      renderReportsMap(list, fit);
+      const n = list.filter(function(r){ return r.status === 'ซ่อมเสร็จ' && isFinite(parseFloat(r.lat)) && isFinite(parseFloat(r.lng)) && (parseFloat(r.lat) || parseFloat(r.lng)); }).length;
+      document.getElementById('dfCount').textContent = (document.getElementById('dfMode').value === 'none') ? '' : 'แสดงจุดซ่อมเสร็จ ' + n + ' จุด';
+    }
+    function onDoneFilterChange(){
+      const mode = document.getElementById('dfMode').value;
+      document.getElementById('dfDaysBox').style.display = (mode === 'days') ? 'inline-flex' : 'none';
+      document.getElementById('dfRangeBox').style.display = (mode === 'range') ? 'inline-flex' : 'none';
+      document.getElementById('dfMonthBox').style.display = (mode === 'month') ? 'inline-flex' : 'none';
+      refreshReportsMap(true);
     }
 
     boot();
